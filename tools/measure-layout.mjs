@@ -8,7 +8,7 @@ const exif=(s)=>{const t=Buffer.alloc(44+20);t.write('II',0);t.writeUInt16LE(42,
  t.writeUInt16LE(1,8);t.writeUInt16LE(0x8769,10);t.writeUInt16LE(4,12);t.writeUInt32LE(1,14);t.writeUInt32LE(26,18);t.writeUInt32LE(0,22);
  t.writeUInt16LE(1,26);t.writeUInt16LE(0x9003,28);t.writeUInt16LE(2,30);t.writeUInt32LE(20,32);t.writeUInt32LE(44,36);t.writeUInt32LE(0,40);t.write(s+'\0',44,'latin1');
  const body=Buffer.concat([Buffer.from('Exif\0\0','latin1'),t]);const h=Buffer.alloc(4);h.writeUInt16BE(0xFFE1,0);h.writeUInt16BE(body.length+2,2);return Buffer.concat([h,body])};
-const b=await chromium.launch({headless:true,args:['--mute-audio']}); const res={};
+const b=await chromium.launch({headless:true,args:['--mute-audio','--disable-audio-output']}); const res={};
 for(const [w,h] of [[1512,860],[390,844]]){
  const ctx=await b.newContext({viewport:{width:w,height:h},acceptDownloads:true}); const p=await ctx.newPage(); const errs=[]; p.on('pageerror',e=>errs.push(String(e))); p.on('dialog',d=>d.accept());
  await p.goto(url); await p.waitForTimeout(600);
