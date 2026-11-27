@@ -42,6 +42,7 @@ body{background:radial-gradient(circle at 12% -10%,#173024 0,transparent 32%),va
 /* 27.11 (2): плитки растут на десктопе, колонка папок прячется при одной папке. */
 @media(min-width:1101px){.gallery{grid-template-columns:repeat(auto-fill,minmax(260px,1fr))}.layout:not(:has(#folders .folder:nth-child(3))){grid-template-columns:1fr}.layout:not(:has(#folders .folder:nth-child(3))) .side{display:none}}
 @media(max-width:750px){.editor{position:sticky;bottom:0;z-index:5;margin:0 -2px;padding:8px 10px;gap:6px;border-radius:12px 12px 0 0;box-shadow:0 -8px 20px #000a}.editor-heading{display:none}.fields{display:grid;grid-template-columns:minmax(0,1fr) 52px auto;gap:6px;align-items:end}.fields .field{min-width:0}.fields input{width:100%;min-width:0;padding:8px 6px;font-size:13px}.field label{display:block;font-size:9px;margin-bottom:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.fields .secondary-action{padding:10px;white-space:nowrap;font-size:13px}.save-group{grid-template-columns:1fr 1fr;gap:6px}.save-group .status{font-size:10px;margin:0}.save-group .primary{padding:8px 6px;font-size:12px}.layout{height:max(300px,calc(100dvh - 300px))}}
+.primary:disabled{opacity:1;background:#181d1a;color:#5f6862;border:1px solid #2b312d;cursor:not-allowed}
 </style>
   </head>
   <body>
