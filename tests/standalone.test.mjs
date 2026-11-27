@@ -9,7 +9,8 @@ test("ships as a self-contained HTML application", async () => {
   assert.match(html, /^<!doctype html>/i);
   assert.match(html, /<style>[\s\S]*<\/style>/i);
   assert.match(html, /<script>[\s\S]*<\/script>/i);
-  assert.doesNotMatch(html, /<script[^>]+src=/i);
+  // единственный внешний скрипт — счётчик своего сайта (27.11, «Да, включай»); остальное встроено
+  assert.deepEqual([...html.matchAll(/<script[^>]+src="([^"]*)"/gi)].map((m) => m[1]), ["/pulse/script.js"]);
 });
 
 test("links back to the aka-gst home page", async () => {
