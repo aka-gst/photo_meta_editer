@@ -100,6 +100,174 @@ body{background:radial-gradient(circle at 12% -10%,#173024 0,transparent 32%),va
     <input id="videoPick" type="file" accept="video/*" multiple hidden>
     <div class="viewer" id="viewer" role="dialog" aria-modal="true" aria-label="Просмотр файла"><button aria-label="Закрыть">×</button><div></div></div>
   <script>
+(function(){
+/*
+ * site-shell · СЧЁТЧИК (свод п.30) — общий модуль, правило 38а.
+ * =========================================================
+ * Просмотры считаются сами, и этого мало: игру не «прочитывают». Уйти можно
+ * с четырёх разных мест, и они значат разное: со старта — не заинтересовала;
+ * из первой попытки — не понял управление; после серии поражений — слишком
+ * сложно; после победы — прошёл. Отсюда четыре точки: start / defeat /
+ * victory / screen.
+ *
+ * Правила, которые здесь зашиты и которые игра не обязана помнить:
+ *  - счётчика может не быть (localhost, блокировщик, defer ещё не догрузил) —
+ *    все вызовы молча ничего не делают, уронить кадр они права не имеют;
+ *  - в события не уходит ничего про человека: ключи вроде name/nick/code/
+ *    link/url/email/phone и любые строки длиннее 64 знаков выбрасываются
+ *    до отправки (п.30: имя — то, что игрок написал про себя, код уровня
+ *    несёт чужую постройку целиком);
+ *  - проверочные прогоны помечаются префиксом `test:` ДО боевого хранилища
+ *    (п.30): ?test=1 в адресе, слово preview в пути или хосте, localhost,
+ *    немой запуск ?тихо / ?tiho / ?quiet (v1.1.0: наши прогоны на бою идут
+ *    с ?тихо и без этого ложились в боевые данные без метки).
+ *    Игра может добавить свой признак через { test: () => bool };
+ *  - событие «открыл игру» отсюда НЕ шлётся — его шлёт карточка на витрине,
+ *    дублировать значит посчитать заход дважды;
+ *  - website-id — у каждой игры свой, в её теге ‹script src="/pulse/script.js">;
+ *    модуль к нему не прикасается.
+ */
+const ЛИЧНОЕ = /^(name|nick|nickname|user|player|login|email|phone|tel|code|kod|link|url|href|ref|invite|token|key|id)$/i;
+const МАКС_СТРОКА = 64;
+
+/*
+ * Немой запуск по адресу — канон из навыка zvuk («Немой запуск по адресу: ?тихо»), не
+ * переписывать своими словами: расшифровка (браузер кодирует кириллицу), защита от битого
+ * процента, явные границы вместо \b (после кириллицы \b не срабатывает), якорь наравне с
+ * запросом. Чистая функция — чтобы проверялась без браузера (свод п.7г).
+ */
+function quietFrom(search = '', hash = '') {
+  const raw = String(search || '') + String(hash || '');
+  let text = raw;
+  try { text = decodeURIComponent(raw); } catch { /* битый процент — берём как есть */ }
+  return /(^|[?&#])(тихо|tiho|quiet)(=1|=true)?([&#]|$)/i.test(text);
+}
+function isQuiet(loc = globalThis.location) {
+  try { return !!loc && quietFrom(loc.search, loc.hash); } catch { return false; }
+}
+
+function isTestRun(loc = globalThis.location) {
+  try {
+    if (!loc) return false;
+    if (isQuiet(loc)) return true;
+    if (/[?&]test=1\b/.test(loc.search || '')) return true;
+    if (/preview/i.test((loc.pathname || '') + (loc.hostname || ''))) return true;
+    if (/^(localhost|127\.0\.0\.1|\[::1\])$/.test(loc.hostname || '')) return true;
+  } catch { /* нет location — не страница */ }
+  return false;
+}
+
+/* Оставляет в данных только безопасное: числа, булевы, короткие строки без личных ключей. */
+function ochistit(data) {
+  const out = {};
+  if (!data || typeof data !== 'object') return out;
+  for (const [k, v] of Object.entries(data)) {
+    if (ЛИЧНОЕ.test(k)) continue;
+    if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'boolean') out[k] = v;
+    else if (typeof v === 'string' && v.length <= МАКС_СТРОКА) out[k] = v;
+  }
+  return out;
+}
+
+/*
+ * createPulse({ game, test, win }) → { track, start, defeat, victory, screen }
+ *  game — слаг игры, идёт префиксом события: «technomagic:defeat»;
+ *  test — свой признак проверочного прогона (необязательно);
+ *  win  — объект окна (для тестов; по умолчанию globalThis).
+ */
+function createPulse({ game, test, win = globalThis } = {}) {
+  if (!game || typeof game !== 'string') throw new Error('site-shell/pulse: нужен слаг игры');
+  const prefix = () => ((isTestRun(win.location) || (typeof test === 'function' && !!test())) ? 'test:' : '') + game + ':';
+  const track = (name, data) => {
+    try {
+      const meter = win.umami;
+      if (!meter || typeof meter.track !== 'function') return false;
+      meter.track(prefix() + name, ochistit(data));
+      return true;
+    } catch { return false; /* счётчик не имеет права мешать игре */ }
+  };
+  return {
+    track,
+    /* Начало попытки: с номером, чтобы видеть, сколько раз человек пробует. */
+    start: (attempt = 1, data) => track('start', { attempt, ...ochistit(data) }),
+    /* Поражение с числами игры: где и за сколько. */
+    defeat: (data) => track('defeat', data),
+    /* Победа с рангом и временем. */
+    victory: (data) => track('victory', data),
+    /* Ключевой экран: обучение, настройки, магазин — что открыли. */
+    screen: (name, data) => track('screen', { screen: String(name).slice(0, МАКС_СТРОКА), ...ochistit(data) }),
+  };
+}
+
+/*
+ * site-shell · КНОПКА «НА САЙТ» (свод п.29б) — общий модуль, правило 38а.
+ * =========================================================
+ * Требование Сергея 1.09.2026: кнопка есть всегда; при начатой партии
+ * спрашивает, и вопрос называет цену словами; область нажатия ≥ 44 точек.
+ * У проверки выхода ТРИ исхода, не два: без партии — уходим сразу; при
+ * начатой партии первое нажатие превращает кнопку в «ТОЧНО? ПРОГРЕСС
+ * ПРОПАДЁТ» и адрес НЕ меняется; второе нажатие уводит. Ловушка, которую
+ * это закрывает: если отмена стоит после вопроса, браузер уже ушёл по
+ * ссылке к моменту ответа (ТехноМагия, 1.09.2026).
+ *
+ * attachExit(button, { started, pulse, label, timeoutMs, win })
+ *  button    — <a href="/"> или <button>; href игра ставит сама (обычно «/»);
+ *  started   — () => bool: партия начата? Без неё кнопка уводит сразу;
+ *  pulse     — объект из createPulse (необязательно): шлёт exit {started};
+ *  label     — текст вопроса (по умолчанию «ТОЧНО? ПРОГРЕСС ПРОПАДЁТ»);
+ *  timeoutMs — через сколько вопрос снимается, если второго нажатия нет (4000);
+ *  go        — (href) => void: куда уводить (для тестов; по умолчанию location.assign).
+ * Возвращает { armed: () => bool, disarm: () => void, destroy: () => void }.
+ */
+const ВОПРОС = 'ТОЧНО? ПРОГРЕСС ПРОПАДЁТ';
+const МИН_КАСАНИЕ = 44;
+
+function attachExit(button, { started = () => false, pulse, label = ВОПРОС, timeoutMs = 4000, win = globalThis, go } = {}) {
+  if (!button || typeof button.addEventListener !== 'function') throw new Error('site-shell/vyhod: нужна кнопка');
+  const href = button.getAttribute?.('href') || button.dataset?.href || '/';
+  const uyti = go || ((h) => { try { win.location.assign(h); } catch { /* нет окна */ } });
+  const original = button.textContent;
+  let armed = false;
+  let timer = 0;
+  const disarm = () => {
+    armed = false;
+    button.textContent = original;
+    button.classList?.remove('armed');
+    if (timer) { clearTimeout(timer); timer = 0; }
+  };
+  const onClick = (e) => {
+    let s = false;
+    try { s = !!started(); } catch { s = false; }
+    if (!s || armed) {
+      pulse?.track?.('exit', { started: s ? 1 : 0, confirmed: armed ? 1 : 0 });
+      disarm();
+      if (e && typeof e.preventDefault === 'function') e.preventDefault();
+      uyti(href);
+      return;
+    }
+    // Первое касание при начатой партии: спрашиваем, адрес не меняем.
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
+    armed = true;
+    button.textContent = label;
+    button.classList?.add('armed');
+    timer = setTimeout(disarm, timeoutMs);
+  };
+  button.addEventListener('click', onClick);
+  // Пальцевая цель: модуль не может растянуть чужую кнопку, но может предупредить громко (п.7р).
+  try {
+    const r = button.getBoundingClientRect?.();
+    if (r && r.width && (r.width < МИН_КАСАНИЕ || r.height < МИН_КАСАНИЕ)) {
+      console.warn(`site-shell/vyhod: кнопка «НА САЙТ» ${Math.round(r.width)}×${Math.round(r.height)} — меньше ${МИН_КАСАНИЕ} точек (п.29б)`);
+    }
+  } catch { /* нет layout — тест */ }
+  return { armed: () => armed, disarm, destroy: () => { disarm(); button.removeEventListener('click', onClick); } };
+}
+
+window.SiteShell={createPulse,attachExit,isTestRun,isQuiet};
+})();
+</script>
+<script>
 const P=[],mobile=/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent),$=s=>document.querySelector(s),pad=n=>String(n).padStart(2,'0'),fmt=d=>`${pad(d.getDate())}.${pad(d.getMonth()+1)}.${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}`,exif=d=>`${d.getFullYear()}:${pad(d.getMonth()+1)}:${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;let folder='*',limit=30;const date=$('#date');date.value=new Date().toISOString().slice(0,16);function accepted(f){return f.type.startsWith('image/')||f.type.startsWith('video/')||/\.(jpe?g|heic|heif|png|webp|mp4|mov|m4v)$/i.test(f.name)}function addFiles(files){const list=[...files].filter(accepted);$('#notice').className='notice show';$('#notice').textContent=list.length?`Получено файлов: ${list.length}`:'Не удалось получить файлы';for(const f of list)P.push({id:crypto.randomUUID(),file:f,name:f.name,folder:f.webkitRelativePath?.split('/').slice(0,-1).join(' / ')||'Медиатека',date:new Date(f.lastModified||Date.now()),selected:false,url:null,handle:null});folder='*';limit=mobile?30:60;render();return list.length}async function walk(dir,path=''){for await(const [name,h] of dir.entries()){if(h.kind==='directory')await walk(h,path?path+' / '+name:name);else if(accepted({name,type:''})){const f=await h.getFile();P.push({id:crypto.randomUUID(),file:f,name,folder:path||dir.name,date:new Date(f.lastModified||Date.now()),selected:false,url:null,handle:h})}}}async function choose(){if(mobile){$('#notice').className='notice show';$('#notice').textContent='Для нескольких фото отметьте их в системном окне и нажмите «Готово»';$('#mediaPick').click();return}if(window.isSecureContext&&window.showDirectoryPicker){try{const d=await showDirectoryPicker({mode:'readwrite'});P.splice(0).forEach(x=>x.url&&URL.revokeObjectURL(x.url));await walk(d);folder='*';render()}catch(e){if(e.name!=='AbortError'){$('#notice').textContent='Не удалось открыть системный выбор папки. Используйте обычный выбор папки.';$('#folderPick').click()}}}else $('#folderPick').click()}$('#add').textContent=mobile?'＋ Выбрать фото':'＋ Добавить папку';$('#add').onclick=choose;$('#addVideo').hidden=!mobile;$('#addVideo').onclick=()=>$('#videoPick').click();function receivePickedFiles(input,emptyMessage){const n=addFiles(input.files);input.value='';$('#notice').textContent=n?`Добавлено в приложение: ${n}`:emptyMessage}$('#mediaPick').onchange=e=>receivePickedFiles(e.target,'Фотографии не были переданы браузеру');$('#videoPick').onchange=e=>receivePickedFiles(e.target,'Видео не были переданы браузеру');$('#folderPick').onchange=e=>{const n=addFiles(e.target.files);e.target.value='';$('#notice').textContent=n?`Добавлена папка: ${n} файлов`:'В выбранной папке нет поддерживаемых фото или видео'};
 function view(){let a=folder==='*'?P:P.filter(x=>x.folder===folder),s=$('#sort').value;return a.slice().sort((x,y)=>s==='name'?x.name.localeCompare(y.name,'ru',{numeric:true}):s==='new'?y.date-x.date:x.date-y.date)}function renderFolders(){const m=new Map;P.forEach(x=>m.set(x.folder,(m.get(x.folder)||0)+1));$('#folders').innerHTML='';for(const [name,n] of [['Все файлы',P.length],...m]){const b=document.createElement('button');b.className='folder '+((name==='Все файлы'&&folder==='*')||name===folder?'active':'');b.innerHTML=`<b></b><i>${n}</i>`;b.querySelector('b').textContent=name;b.onclick=()=>{folder=name==='Все файлы'?'*':name;limit=60;render()};$('#folders').append(b)}}function render(){renderFolders();const layout=$('.layout');layout.classList.toggle('is-empty',!P.length);const a=view(),shown=a.slice(0,limit),ids=new Set(shown.map(x=>x.id));P.forEach(x=>{if(x.url&&!ids.has(x.id)){URL.revokeObjectURL(x.url);x.url=null}});$('#title').textContent=folder==='*'?'Все файлы':folder;$('#summary').textContent=`${a.length} файлов · выбрано ${P.filter(x=>x.selected).length}`;const g=$('#gallery');g.innerHTML='';if(!P.length){g.innerHTML='<div class="empty"><div><h2>Выберите фото и видео</h2><p>Можно выбрать сразу несколько файлов</p></div></div>';g.querySelector('.empty').onclick=choose;return}for(const p of shown){if(!p.url)p.url=URL.createObjectURL(p.file);const video=p.file.type.startsWith('video/')||/\.(mp4|mov|m4v)$/i.test(p.name),c=document.createElement('article');c.className='card '+(p.selected?'selected':'');c.innerHTML=`<button class="check" aria-label="Выбрать файл">✓</button>${video?'<video class="media" muted preload="metadata">':'<img class="media" loading="lazy">'}<button class="full">⛶</button><div class="meta"><b></b><span></span></div>`;const toggle=e=>{e.stopPropagation();p.selected=!p.selected;c.classList.toggle('selected');updateSelection()};c.querySelector('.media').src=p.url;c.querySelector('.media').onclick=toggle;c.querySelector('.check').onclick=toggle;c.querySelector('b').textContent=p.name;c.querySelector('span').textContent=fmt(p.date);c.querySelector('.full').onclick=e=>{e.stopPropagation();openFull(p,video)};g.append(c)}if(shown.length<a.length){const d=document.createElement('div');d.className='more';d.textContent=`Листайте ниже — осталось ${a.length-shown.length}`;g.append(d)}}function updateSelection(){const n=P.filter(x=>x.selected).length;$('#status').textContent=n?`Выбрано: ${n}`:'Ничего не выбрано';$('#apply').disabled=$('#save').disabled=!n;$('#summary').textContent=`${view().length} файлов · выбрано ${n}`}$('#sort').onchange=render;$('#all').onclick=()=>{view().forEach(x=>x.selected=true);render();updateSelection()};$('#none').onclick=()=>{P.forEach(x=>x.selected=false);render();updateSelection()};$('#gallery').onscroll=()=>{const g=$('#gallery');if(g.scrollTop+g.clientHeight>g.scrollHeight-350&&limit<view().length){const y=g.scrollTop;limit+=30;render();g.scrollTop=y}};$('#apply').onclick=()=>{const y=date.value.slice(0,4);if(y.length!==4||+y>9999)return alert('Введите четырёхзначный год');const d=new Date(date.value),step=+$('#step').value||0;P.filter(x=>x.selected).forEach((x,i)=>x.date=new Date(d.getTime()+i*step*60000));render();updateSelection()};function openFull(p,v){$('#viewer div').innerHTML=v?`<video src="${p.url}" controls autoplay>`:`<img src="${p.url}">`;$('#viewer').classList.add('show')}$('#viewer button').onclick=()=>{$('#viewer').classList.remove('show');$('#viewer div').innerHTML=''};
 function exifSeg(d){const q=new TextEncoder().encode(exif(d)+'\0'),t=new Uint8Array(88),v=new DataView(t.buffer);t.set([73,73,42,0]);v.setUint32(4,8,true);v.setUint16(8,2,true);for(const [o,tag,type,count,val]of[[10,306,2,20,68],[22,34665,4,1,38],[40,36867,2,20,68],[52,36868,2,20,68]]){v.setUint16(o,tag,true);v.setUint16(o+2,type,true);v.setUint32(o+4,count,true);v.setUint32(o+8,val,true)}v.setUint16(38,2,true);t.set(q,68);const p=new Uint8Array(94);p.set([69,120,105,102,0,0]);p.set(t,6);const out=new Uint8Array(98);out.set([255,225]);new DataView(out.buffer).setUint16(2,96);out.set(p,4);return out}function jpegDate(buf,d){const a=new Uint8Array(buf),parts=[a.slice(0,2)];let i=2;while(i+4<a.length&&a[i]===255){const m=a[i+1];if(m===218||m===217)break;const n=(a[i+2]<<8)+a[i+3],e=i+2+n,x=m===225&&a[i+4]===69&&a[i+5]===120&&a[i+6]===105&&a[i+7]===102;if(!x)parts.push(a.slice(i,e));i=e}parts.push(exifSeg(d),a.slice(i));return new Blob(parts,{type:'image/jpeg'})}async function convert(f){const u=URL.createObjectURL(f),im=new Image;await new Promise((r,j)=>{im.onload=r;im.onerror=()=>j(Error('Формат не поддерживается'));im.src=u});const c=document.createElement('canvas');c.width=im.naturalWidth;c.height=im.naturalHeight;c.getContext('2d').drawImage(im,0,0);URL.revokeObjectURL(u);return new Promise((r,j)=>c.toBlob(b=>b?r(b):j(Error('Ошибка конвертации')),'image/jpeg',.94))}async function changed(p){if(p.file.type==='image/jpeg'||/\.jpe?g$/i.test(p.name))return jpegDate(await p.file.arrayBuffer(),p.date);if(p.file.type.startsWith('image/')){const j=await convert(p.file);return jpegDate(await j.arrayBuffer(),p.date)}throw Error('Изменение видео временно недоступно в мобильном режиме')}$('#save').onclick=async()=>{const a=P.filter(x=>x.selected);$('#save').disabled=true;try{for(const p of a){const b=await changed(p);if(p.handle){const w=await p.handle.createWritable();await w.write(b);await w.close()}else{const link=document.createElement('a');link.href=URL.createObjectURL(b);link.download=p.name.replace(/\.[^.]+$/,'')+'_new-date.jpg';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),30000);await new Promise(r=>setTimeout(r,300))}}$('#notice').className='notice show';$('#notice').textContent=`Готово: ${a.length} файлов`}catch(e){$('#notice').className='notice show';$('#notice').textContent='Ошибка: '+e.message}updateSelection()};render();
@@ -902,6 +1070,27 @@ async function downloadSelectedCopies(){
 const mobileCopyHandler=updateOriginalsHandler;
 $('#download').onclick=()=>mobile?mobileCopyHandler.call($('#save')):downloadSelectedCopies();
 updateModeGuidance();
+</script>
+<script>
+// «НА САЙТ» (п.29б) через общий модуль site-shell@v1.1.0 (встраивается сборкой как window.SiteShell).
+// Счётчик (п.30) подготовлен, но молчит: политика страницы запрещает внешние скрипты и сеть (connect-src 'none') —
+// это обещание приватности ФотоДаты, ослаблять его — решение Сергея. Без window.umami createPulse молча глохнет.
+// События: «photodata:screen» — открыт рабочий экран; «photodata:data-zapisana» — дата реально записана
+// (скачаны новые файлы или обновлены оригиналы). Про файлы и человека в событие ничего не уходит.
+(function(){
+  const S=window.SiteShell;if(!S)return;
+  const pulse=S.createPulse({game:'photodata'});
+  pulse.screen('rabota');
+  const home=document.querySelector('.home-link');
+  // «партия» — загруженные файлы: уход их теряет, поэтому сперва вопрос
+  if(home)S.attachExit(home,{started:()=>P.length>0,pulse});
+  const notice=document.getElementById('notice');
+  if(notice)new MutationObserver(()=>{
+    if(!notice.classList.contains('save-result'))return;
+    const head=notice.querySelector('strong')?.textContent||'';
+    if(/^(Подготовлено|Оригиналы обновлены)/.test(head))pulse.track('data-zapisana');
+  }).observe(notice,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['class']});
+})();
 </script>
   </body>
 </html>

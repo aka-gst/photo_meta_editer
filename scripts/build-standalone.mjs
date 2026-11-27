@@ -18,12 +18,21 @@ const scriptFiles = [
   "08-photo-metadata.js",
   "09-workspace-actions.js",
   "10-mode-guidance.js",
+  "11-site-shell.js",
 ];
+// общий модуль «НА САЙТ» + счётчик (п.38а: побайтная копия тега в vendor/, сверка sha — tests/site-shell.test.mjs);
+// в единый HTML встраивается обычным скриптом (офлайн с диска модули не грузятся): export снимается, наружу — window.SiteShell
+const siteShellDir = "vendor/site-shell@v1.1.0/src";
+async function siteShellInline() {
+  const parts = await Promise.all(["pulse.js", "vyhod.js"].map((f) => readFile(resolve(sourceRoot, siteShellDir, f), "utf8")));
+  const body = parts.map((s) => s.replace(/^export /gm, "").replace(/<script/gi, "‹script")).join("\n"); // в комментариях модуля есть пример тега — в единый файл он не должен попасть даже текстом
+  return `(function(){\n${body}\nwindow.SiteShell={createPulse,attachExit,isTestRun,isQuiet};\n})();`;
+}
 
 async function extract() {
   const bundle = await readFile(resolve(root, "start.html"), "utf8");
   const styles = [...bundle.matchAll(/<style>([\s\S]*?)<\/style>/gi)].map((match) => match[1].trim());
-  const scripts = [...bundle.matchAll(/<script>([\s\S]*?)<\/script>/gi)].map((match) => match[1].trim());
+  const scripts = [...bundle.matchAll(/<script>([\s\S]*?)<\/script>/gi)].map((match) => match[1].trim()).filter((js) => !js.includes("window.SiteShell={"));
   if (styles.length !== styleFiles.length || scripts.length !== scriptFiles.length) {
     throw new Error(`Unexpected bundle shape: ${styles.length} styles, ${scripts.length} scripts`);
   }
@@ -42,6 +51,7 @@ async function build() {
   const template = await readFile(resolve(sourceRoot, "index.html"), "utf8");
   const styles = await Promise.all(styleFiles.map((file) => readFile(resolve(sourceRoot, "styles", file), "utf8")));
   const scripts = await Promise.all(scriptFiles.map((file) => readFile(resolve(sourceRoot, "scripts", file), "utf8")));
+  scripts.unshift(await siteShellInline());
   const bundle = template
     .replace("  <!-- STYLES -->", styles.map((css) => `<style>\n${css.trim()}\n</style>`).join("\n"))
     .replace("  <!-- SCRIPTS -->", scripts.map((js) => `<script>\n${js.trim()}\n</script>`).join("\n"));
